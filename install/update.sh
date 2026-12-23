@@ -2,10 +2,13 @@
 # P833 Call Receiver - update to the newest version from GitHub, then install it.
 # By Ethan Brady & Ryan Raikes
 #
-# By hand, from the folder you cloned:   sudo bash install/update.sh
+# By hand, from any folder:              sudo p833-update
+#   or, from the folder you cloned:       sudo bash install/update.sh
 #   (add -y to skip the "install these changes?" question)
-# Weekly, by itself: the p833-update timer runs a copy of this script (installed by
-# install.sh as /opt/p833-receiver/p833-update.sh) with --auto --repo <clone folder>.
+# p833-update is this script, installed by install.sh as /opt/p833-receiver/p833-update.sh
+# (and /usr/sbin/p833-update): it updates the folder the last install came from, which
+# install.sh notes in /etc/p833-receiver/update.conf.
+# Weekly, by itself: the p833-update timer runs it with --auto --repo <clone folder>.
 #
 # Needs internet. Your config, secrets, board list and call log are kept, and the
 # installer backs up the old install and checks the new version starts before it
@@ -28,11 +31,44 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-cd "${REPO:-$(dirname "$0")/..}"
 
 say() { echo "$(date '+%Y-%m-%d %H:%M') $*"; }
 
-if [ "$(id -u)" -ne 0 ]; then echo "Run with sudo: sudo bash install/update.sh"; exit 1; fi
+if [ "$(id -u)" -ne 0 ]; then
+    case "$(basename "$0")" in
+        p833-update*) echo "Run it with sudo: sudo p833-update" ;;
+        *) echo "Run it with sudo: sudo bash install/update.sh" ;;
+    esac
+    exit 1
+fi
+
+# The folder cloned from GitHub: --repo; else the clone this script is in (install/update.sh);
+# else the folder the last install came from (sudo p833-update, from any folder).
+CONF=/etc/p833-receiver/update.conf
+if [ -z "$REPO" ]; then
+    HERE=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd || true)
+    if [ -n "$HERE" ] && [ -d "$HERE/.git" ]; then
+        REPO=$HERE
+    else
+        REPO=$(sed -n 's/^repo=//p' "$CONF" 2>/dev/null | tail -n 1 || true)
+    fi
+fi
+if [ -z "$REPO" ]; then
+    echo "Can't tell which folder to update from: no install from a git clone is noted in $CONF."
+    echo "Go to the folder you cloned from GitHub and run: sudo bash install/update.sh"
+    exit 1
+fi
+if [ ! -d "$REPO" ]; then
+    URL=$(sed -n 's/^origin=//p' "$CONF" 2>/dev/null | tail -n 1 || true)
+    say "Update stopped: the folder updates come from, $REPO, isn't there any more (moved, renamed"
+    echo "or deleted). If it moved, go to its new place and run: sudo bash install/update.sh"
+    echo "Otherwise get a new copy as your normal user (not root), then install from it once:"
+    echo "  git clone ${URL:-https://github.com/selenoyl/plasti-page-} ~/plasti-page"
+    echo "  cd ~/plasti-page && sudo bash install/install.sh"
+    echo "From then on, sudo p833-update (and the weekly update) use the new folder."
+    exit 1
+fi
+cd "$REPO"
 if [ ! -d .git ]; then
     echo "This folder was not made with git clone, so it cannot update itself."
     echo "Download the new version, unzip it into a new folder, and run install/install.sh there."
@@ -41,7 +77,7 @@ fi
 command -v git >/dev/null || dnf install -y git
 
 # Older versions of this script added the folder to root's git settings; take it out.
-if git config --global --get-all safe.directory 2>/dev/null | grep -qxF "$PWD"; then
+if grep -qxF "$PWD" < <(git config --global --get-all safe.directory 2>/dev/null); then
     git config --global --unset-all safe.directory "^$(printf '%s' "$PWD" | sed 's/[][\.*^$/]/\\&/g')\$" || true
 fi
 

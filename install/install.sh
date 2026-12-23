@@ -3,7 +3,8 @@
 # By Ethan Brady & Ryan Raikes
 #
 # First setup or update, from the downloaded folder:   sudo bash install/install.sh
-# To fetch the newest version from GitHub and install it: sudo bash install/update.sh
+# To fetch the newest version from GitHub and install it, from any folder: sudo p833-update
+#   (the first time, before this installer has set that up: sudo bash install/update.sh)
 #
 # Safe to run again any time. It backs up the old install first, never
 # replaces your config.json, keeps your secrets.env (only adding anything new
@@ -66,8 +67,20 @@ if [ -e "$APP" ] || [ -e "$ETC" ] || [ -e "$UNIT" ]; then
         [ -e "$p" ] && cp -a --parents "$p" "$BK"/
     done
     # The board list, settings and so on; not the kept page audio (it is made again as needed).
+    # The receiver keeps running meanwhile and may replace or remove a file of its own (its
+    # notes, a call starting or ending): tar then says so and exits with 1. That file is
+    # simply skipped; anything worse (2, or the copy failing) stops the install here.
     if [ -e /var/lib/p833-receiver ]; then
-        tar -C / --exclude=var/lib/p833-receiver/voice_cache -cf - var/lib/p833-receiver | tar -C "$BK" -xf -
+        set +e
+        tar -C / --warning=no-file-removed --warning=no-file-changed --exclude=var/lib/p833-receiver/voice_cache \
+            -cf - var/lib/p833-receiver | tar -C "$BK" -xf -
+        RC=("${PIPESTATUS[@]}")
+        set -e
+        if [ "${RC[0]}" -gt 1 ] || [ "${RC[1]}" -ne 0 ]; then
+            echo "STOPPED: couldn't back up /var/lib/p833-receiver to $BK (is the disk full?)."
+            echo "Nothing was installed or changed."
+            exit 1
+        fi
     fi
     chmod 700 "$BK"
     echo "Backed up the old install to $BK"
@@ -96,7 +109,7 @@ install -d -m 755 "$APP"
 # Recorded page audio (made by tools/make_audio.py). Replaced as a whole.
 if [ -f audio/manifest.json ]; then
     rm -rf "$APP/audio.new"
-    cp -r audio "$APP/audio.new"
+    cp -R audio "$APP/audio.new"
     find "$APP/audio.new" -type d -exec chmod 755 {} +
     find "$APP/audio.new" -type f -exec chmod 644 {} +
     rm -rf "$APP/audio"
@@ -181,11 +194,15 @@ rm -rf "$APP/__pycache__"
 chown root:root "$APP"/*.py "$APP"/config.example.json
 
 # --- State and logs: readable only by the service (and root). They hold staff phone
-# numbers, the voip.ms account, the text log and line recordings.
+# numbers, the voip.ms account, the text log and line recordings. The receiver makes its
+# files that way; this fixes any made by older versions. It keeps running meanwhile and may
+# replace or remove a file of its own (kept page audio, its notes): a file gone by the time
+# it is reached is skipped, not an error (until 0.18.4 that stopped the install halfway).
 for d in /var/lib/p833-receiver /var/log/p833-receiver; do
     if [ -d "$d" ]; then
         chmod 750 "$d"
-        find "$d" -type f -exec chmod o-rwx,g-w {} +
+        { find "$d" -type f -perm /o=rwx,g=w -exec chmod o-rwx,g-w {} + 2>&1 >/dev/null \
+              | grep -v 'No such file or directory' >&2; } || true
     fi
 done
 
@@ -238,27 +255,36 @@ if [ -n "${P833_AUTO_UPDATE:-}" ]; then
 fi
 AUTO=$(cat "$ETC/auto_update" 2>/dev/null || echo on)
 REPO=$PWD
+ORIGIN=""
 UPDATE_NOTE=""
 install -m 755 install/update.sh "$APP/p833-update.sh"
 chown root:root "$APP/p833-update.sh"
+# "sudo p833-update" updates from any folder (/usr/sbin is on sudo's path; /usr/local/sbin isn't).
+ln -sfn "$APP/p833-update.sh" /usr/sbin/p833-update
+PLAIN=no
+if [[ $REPO =~ ^/[A-Za-z0-9._/-]+$ ]]; then PLAIN=yes; fi
+if [ -d .git ] && [ "$PLAIN" = yes ]; then
+    # Note this folder: sudo p833-update and the weekly update use it (also when weekly updates are off).
+    ORIGIN=$(git -c safe.directory="$REPO" -c core.fsmonitor= remote get-url origin 2>/dev/null || true)
+    printf '# The folder updates come from (written by install.sh). By Ethan Brady & Ryan Raikes\nrepo=%s\norigin=%s\n' \
+        "$REPO" "$ORIGIN" > "$ETC/update.conf"
+    chmod 644 "$ETC/update.conf"
+fi
 if [ "$AUTO" != on ]; then
     UPDATE_NOTE="off (turn on: sudo P833_AUTO_UPDATE=on bash install/install.sh)"
 elif [ ! -d .git ]; then
     UPDATE_NOTE="off: this folder wasn't made with git clone, so there's nothing to update from"
-elif ! printf '%s' "$REPO" | grep -Eq '^/[A-Za-z0-9._/-]+$'; then
+elif [ "$PLAIN" != yes ]; then
     UPDATE_NOTE="off: the folder path '$REPO' has characters the timer can't use; clone it somewhere plainer"
 else
-    ORIGIN=$(git -c safe.directory="$REPO" -c core.fsmonitor= remote get-url origin 2>/dev/null || true)
-    printf '# Weekly updates (written by install.sh). By Ethan Brady & Ryan Raikes\nrepo=%s\norigin=%s\n' \
-        "$REPO" "$ORIGIN" > "$ETC/update.conf"
-    chmod 644 "$ETC/update.conf"
     sed "s#@REPO@#$REPO#" install/p833-update.service > /etc/systemd/system/p833-update.service
     install -m 644 install/p833-update.timer /etc/systemd/system/p833-update.timer
     chmod 644 /etc/systemd/system/p833-update.service
     command -v restorecon >/dev/null 2>&1 && restorecon /etc/systemd/system/p833-update.service \
-        /etc/systemd/system/p833-update.timer "$APP/p833-update.sh"
+        /etc/systemd/system/p833-update.timer
     UPDATE_NOTE="on: Sundays about 3 am, from $ORIGIN (turn off: sudo P833_AUTO_UPDATE=off bash install/install.sh)"
 fi
+command -v restorecon >/dev/null 2>&1 && restorecon "$APP/p833-update.sh" /usr/sbin/p833-update
 
 systemctl daemon-reload
 systemctl enable p833-receiver >/dev/null 2>&1
@@ -289,6 +315,9 @@ IP=$(hostname -I | awk '{print $1}')
 echo "Done. Version $(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$APP/p833_receiver.py") installed."
 echo "  Starts by itself when the laptop starts: $(systemctl is-enabled p833-receiver 2>/dev/null || echo unknown)"
 echo "  Weekly updates from GitHub: $UPDATE_NOTE"
+if [ -d .git ] && [ "$PLAIN" = yes ]; then
+    echo "  Update by hand, from any folder: sudo p833-update   (updates from $REPO)"
+fi
 echo "  Paging page: https://${IP}:${PORT}/  (everyone signs in; make accounts on the admin page's Users tab)"
 echo "  Log page:    http://${IP}:${PORT}/log"
 echo "  Admin page:  https://${IP}:${PORT}/admin"

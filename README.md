@@ -15,7 +15,7 @@ PLC 24 V output --> Waveshare ESP32-S3 board --Wi-Fi--> AlmaLinux laptop
                     page zone 1 (floor)
 ```
 
-**Status, version 0.18.3:** receiving, checking, logging, the admin page (HTTPS),
+**Status, version 0.18.4:** receiving, checking, logging, the admin page (HTTPS),
 paging through the HT813 (working on the floor), the recorded page audio, the Piper page
 voice, the voice lab and the optional voip.ms texts (off until set up) are in and tested. The whole
 project was security-reviewed on 12 Nov 2026; see "Security". A fresh install starts
@@ -58,7 +58,8 @@ in dry run: no real page goes out until dry run is turned off on the admin page.
    ```
 
    The installer does the following:
-   - Backs up any earlier install to a new folder, `/root/p833-backup-<date-time>`.
+   - Backs up any earlier install to a new folder, `/root/p833-backup-<date-time>`. Files the running receiver replaces meanwhile are skipped.
+   - From a git clone: notes the folder, so `sudo p833-update` updates from it later, from any folder.
    - Creates a service user, `p833`.
    - Copies the program to `/opt/p833-receiver`.
    - Writes `/etc/p833-receiver/config.json`, with dry run on. If one exists, it is kept and never overwritten.
@@ -84,13 +85,21 @@ in dry run: no real page goes out until dry run is turned off on the admin page.
 
 ## Update to a new version
 
-If you installed with `git clone`:
+If you installed with `git clone`, from any folder:
 
 ```bash
-cd ~/plasti-page && sudo bash install/update.sh
+sudo p833-update
 ```
 
-It fetches the newest version from GitHub, shows what changed, and **asks before installing** (`sudo bash install/update.sh -y` skips the question). The installer backs up the old install first and checks that the new version loads before replacing anything. Your config, secrets, board list, dry-run setting and call log are kept.
+It updates the folder you last installed from (the installer notes it in `/etc/p833-receiver/update.conf`), fetches the newest version from GitHub, shows what changed, and **asks before installing** (`sudo p833-update -y` skips the question). The installer backs up the old install first and checks that the new version loads before replacing anything. Your config, secrets, board list, dry-run setting and call log are kept.
+
+`sudo p833-update` comes with 0.18.4. Before that, and always from the cloned folder itself, the command is `sudo bash install/update.sh`, run inside that folder. To see which folder it is:
+
+```bash
+sudo grep repo= /etc/p833-receiver/update.conf
+```
+
+**If an update stopped with `chmod: cannot access '…': No such file or directory`:** that was a bug in the installer up to 0.18.3. The receiver keeps running during an install, and when it replaced one of its own files (kept page audio, its notes) at the wrong moment, the installer stopped halfway: the new version was copied but not started. Just run the update again; from 0.18.4 on, such a file is skipped. If the folder the updates come from has been moved or deleted, `sudo p833-update` says so and how to get a new copy.
 
 Without internet: download the new zip on another PC, unzip it into a **new** folder on the laptop, and run `sudo bash install/install.sh` from there.
 
